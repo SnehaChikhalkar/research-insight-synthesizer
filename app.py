@@ -1,10 +1,13 @@
 import os
+import time
 
 import streamlit as st
 from google import genai
 
 # Change this one line if Google retires or renames the model.
 MODEL = "gemini-3.8-flash"
+# Used automatically if the main model is overloaded or unavailable.
+FALLBACK_MODEL = "gemini-2.5-flash"
 
 st.set_page_config(page_title="Research Insight Synthesizer", page_icon="🔍", layout="wide")
 
@@ -82,16 +85,35 @@ if run:
     elif not notes.strip():
         st.warning("Paste some research notes first.")
     else:
-        try:
-            with st.spinner("Synthesizing..."):
-                client = genai.Client(api_key=api_key)
-                response = client.models.generate_content(
-                    model=MODEL,
-                    contents=PROMPT.format(notes=notes),
-                )
-            st.markdown(response.text)
-        except Exception as e:
-            st.error(f"Something went wrong: {e}")
+        client = genai.Client(api_key=api_key)
+        result_text = None
+        last_error = None
+        with st.spinner("Synthesizing... (retries automatically if Gemini is busy)"):
+            for model_name in (MODEL, FALLBACK_MODEL):
+                for attempt in range(3):
+                    try:
+                        response = client.models.generate_content(
+                            model=model_name,
+                            contents=PROMPT.format(notes=notes),
+                        )
+                        result_text = response.text
+                        break
+                    except Exception as e:
+                        last_error = e
+                        busy = any(code in str(e) for code in ("503", "429", "UNAVAILABLE"))
+                        if busy and attempt < 2:
+                            time.sleep(2 * (attempt + 1))  # wait 2s, then 4s
+                            continue
+                        break  # not a busy error, or retries used up: try the next model
+                if result_text:
+                    break
+        if result_text:
+            st.markdown(result_text)
+        else:
+            st.error(
+                "Gemini is busy or unavailable right now. Please try again in a minute. "
+                f"Details: {last_error}"
+            )
 
 st.divider()
 st.caption("Built by Sneha Chikhalkar")
